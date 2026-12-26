@@ -1,28 +1,21 @@
 # BSSH
 
+**An Android terminal for a Linux PC: Fish and Bash sessions survive a dropped
+connection, and the phone reattaches to the same running process.**
+
 ![Two terminal windows side by side: bssh list reports session s1 with its pid, and an attached Fish session runs in the same pseudoterminal](assets/bssh-list-attach.png)
 
-A Pixel 9 becomes a real terminal for a Linux desktop over mobile data.
-Anyone who works in a terminal on a desktop but types from a phone should
-care: BSSH keeps Fish or Bash sessions alive on the PC when the phone loses
-its connection, reattaches the phone to the same running process, and will
-list existing Kitty windows beside new shells in one minimal black
-interface. What makes it worth reviewing is the boundary: a small Blood
+An Android phone becomes a real terminal for a Linux desktop. Anyone who
+works in a terminal on a desktop but types from a phone should care: BSSH
+keeps Fish or Bash sessions alive on the PC when the phone loses its
+connection, reattaches the phone to the same running process, and will list
+existing Kitty windows beside new shells in one minimal black interface. The
+target device is a Pixel 9 over Tailscale; the emulator and loopback route are
+proven so far. What makes it worth reviewing is the boundary: a small Blood
 daemon owns the pseudoterminals, so a future shell written in Blood can
 replace Fish without rebuilding the Android client.
 
-## Tech Stack And Why Chosen
-
-| Layer | What it is here | Why chosen |
-| --- | --- | --- |
-| [Blood](https://github.com/anomalyco/blood) 0.0.22 | The PC daemon and its tests (`.blood` files) | Native code with structured concurrency and a first-party PTY package; pinned by toolchain because Blood is pre-alpha |
-| Blood `pty` package | PTY spawn, resize, signals and exit status | One interface for every shell, so Fish, Bash and a future Blood shell share the same transport |
-| JSON lines | The wire format in `wire.blood` | Readable over `nc`, trivial to test line by line, and the same frames serve the PC client and the Android app |
-| Clang 19 through `scripts/cc` | The C compiler Blood drives for its C sources | Finds a working Clang without changing the machine's environment |
-| `scripts/check` | Type-check, lint, then run one file's tests | One deterministic RED-then-GREEN gate per build card |
-| Tailscale | The only network the phone may use: the daemon binds only to loopback or a Tailscale address | WireGuard supplies the encryption, so BSSH never trusts pre-alpha cryptography |
-| Kotlin and the Termux terminal view | The Android client in `android/` | Apache-2.0 emulator view, built from source, so the session layer can talk to the daemon |
-| i3 and Kitty (planned, phase 4) | Existing desktop windows in the sidebar | Kitty remote control exposes window titles and input; its output is polled, not streamed |
+Contents: [How it works](#how-it-works) · [Status](#status) · [Install and build](#install-and-build) · [The PC client](#the-pc-client) · [The Android client](#the-android-client) · [Pair a phone](#pair-a-phone) · [Day-to-day use](#day-to-day-use) · [Configuration](#configuration) · [Protocol](#protocol) · [Security](#security) · [Roadmap and plan](#roadmap-and-plan) · [License](#license)
 
 ## How It Works
 
@@ -39,17 +32,34 @@ The PC client and the Android app both reach the daemon on loopback; the app
 can instead target the PC's Tailscale address, and every remote request then
 has to carry a paired device token.
 
+## Tech Stack And Why Chosen
+
+| Layer | What it is here | Why chosen |
+| --- | --- | --- |
+| [Blood](https://github.com/anomalyco/blood) 0.0.22 | The PC daemon and its tests (`.blood` files) | Native code with structured concurrency and a first-party PTY package; pinned by toolchain because Blood is pre-alpha |
+| Blood `pty` package | PTY spawn, resize, signals and exit status | One interface for every shell, so Fish, Bash and a future Blood shell share the same transport |
+| JSON lines | The wire format in `wire.blood` | Readable over `nc`, trivial to test line by line, and the same frames serve the PC client and the Android app |
+| Clang 19 through `scripts/cc` | The C compiler Blood drives for its C sources | Finds a working Clang without changing the machine's environment |
+| `scripts/check` | Type-check, lint, then run one file's tests | One deterministic RED-then-GREEN gate per build card |
+| Tailscale | The only network the phone may use: the daemon binds only to loopback or a Tailscale address | WireGuard supplies the encryption, so BSSH never trusts pre-alpha cryptography |
+| Kotlin and the Termux terminal view | The Android client in `android/` | Apache-2.0 emulator view, built from source, so the session layer can talk to the daemon |
+| i3 and Kitty (planned, phase 4) | Existing desktop windows in the sidebar | Kitty remote control exposes window titles and input; its output is polled, not streamed |
+
 ## Status
 
 Phase 1, the Blood PTY backend, is complete: a daemon owns pseudoterminals,
 a PC client drives it, and Fish and Bash both pass the compatibility check.
 Phase 2 adds the Android client, which builds on this machine and renders a
 live daemon session on the cached emulator.
-Phase 3 lets the paired Pixel 9 reach the daemon over Tailscale: the daemon
-binds only to loopback or a Tailscale address, and every remote request has to
-carry a paired device token. The PIN is stored on the PC but not enforced yet.
+Phase 3 adds the paired Pixel 9 route over Tailscale: the daemon binds only to
+loopback or a Tailscale address, and every remote request has to carry a
+paired device token. The PIN is stored on the PC but not enforced yet. The
+on-device Pixel 9 and Gboard runs are still pending.
 Phase 1 and 2 cards record their commit, done-check and evidence in
 `plans/bssh.md`; phase 3 cards do the same in `plans/bssh-phase3.md`.
+
+<details>
+<summary>Card-by-card state (24 cards)</summary>
 
 | Card | State |
 | --- | --- |
@@ -78,6 +88,8 @@ Phase 1 and 2 cards record their commit, done-check and evidence in
 | `android-connect` | done |
 | `readme-auth` | done |
 
+</details>
+
 The Fish and Bash evidence is in [docs/shell-compat.md](docs/shell-compat.md).
 
 Later work: the Gboard checks on the real Pixel 9, a PIN prompt on the PC and
@@ -94,7 +106,7 @@ unverified.
 
 ```bash
 git clone https://github.com/Kevin-Mok/bssh.git && cd bssh
-export PATH="$HOME/.blood/bin:$PATH" BLOOD_CC="$PWD/scripts/cc"
+export PATH="$HOME/.blood/bin:$PATH" BLOOD_CC="$PWD/scripts/cc" BLOOD_TOOLCHAIN=0.0.22
 blood build bssh.main -o build/bssh
 cp build/bssh build/bsshd
 ./build/bssh --version
@@ -104,6 +116,11 @@ cp build/bssh build/bsshd
 Both versions print `0.1.0`, and the same binary serves both roles: invoked
 as `bsshd` (or with a leading `daemon` argument) it runs the server, otherwise
 it is the PC client.
+
+`BLOOD_TOOLCHAIN=0.0.22` matters when the installed Blood is newer than the
+pin in `package.blood`: Blood 0.0.23 refuses to build an older checkout pin
+unless that variable names it. `scripts/check` and the verify scripts inherit
+the variable from the shell that runs them.
 
 ## The PC Client
 
@@ -300,9 +317,9 @@ untouched.
 
 ## Roadmap And Plan
 
-`plans/bssh.md` is the decision record: architecture, settled choices,
-worker cards, verification table and evidence per card. It is updated in the
-same commit as each card it describes.
+`plans/bssh.md` and `plans/bssh-phase3.md` are the decision records:
+architecture, settled choices, worker cards, verification table and evidence
+per card. They are updated in the same commit as each card they describe.
 
 ## License
 
