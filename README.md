@@ -198,16 +198,21 @@ authorised Pixel 9 over adb, then starts the daemon if nothing listens on
 and launches the app, so the phone connects in one command:
 
 ```bash
-scripts/pixel9-setup                  # waits up to 300s for the phone
-scripts/pixel9-setup --timeout 0      # waits forever
-scripts/pixel9-setup --dry-run --plain  # print the steps without running them
+scripts/pixel9-setup                    # loopback route over adb, waits up to 300s
+scripts/pixel9-setup --tailscale        # install and pair for the cable-free route
+scripts/pixel9-setup --tailscale --no-device  # later: tailnet daemon, no adb
+scripts/pixel9-setup --wireless 192.168.1.20:41003  # wireless adb instead of USB
 ```
 
-It exits 0 on success, 1 when a step fails or the wait times out, and 2 on a
-usage error, more than one attached device, or a device that is not a Pixel 9
-(`--any` accepts another phone). `--serial`, `--no-build` and `--no-daemon`
-narrow the run; [docs/pixel9-setup.md](docs/pixel9-setup.md) has the details
-and the exit codes. Gboard behaviour is
+The default loopback route re-runs `adb reverse` every time, so it needs the
+cable or wireless adb. `--tailscale` builds the app for the PC's tailnet
+address, pairs a device token, copies it into the app and binds the daemon to
+that address, so the phone keeps working on mobile data after it is unplugged;
+`--no-device` then skips adb entirely. Exit codes are 0 success, 2 usage or
+bad input, 3 a failed step or timeout. `--serial`, `--any`, `--no-build`,
+`--no-daemon`, `--config` and `--name` narrow the run;
+[docs/pixel9-setup.md](docs/pixel9-setup.md) has the flows and evidence.
+Gboard behaviour is
 checked by hand on the Pixel 9 with
 [docs/gboard-check.md](docs/gboard-check.md): swipe a word, accept a
 suggestion, correct a committed word and use Ctrl-C. Those device steps are

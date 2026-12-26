@@ -1,43 +1,64 @@
 #!/usr/bin/env bash
-# Wait for the Pixel 9 over adb, then set up the BSSH Android client end to end:
-# start the daemon if nothing listens on 127.0.0.1:2718, build the debug APK,
-# install it, map tcp:2718 back to the PC and launch the app.
+# Wait for the Pixel 9 over adb, then set up the BSSH Android client end to end.
+# Two data routes: loopback (adb reverse), the default, and Tailscale (the
+# daemon binds the tailnet address and the app carries its paired token).
+# Two adb transports: USB and wireless debugging (--wireless HOST:PORT).
 #
 # Plug the phone in and run:
 #   scripts/pixel9-setup
 #
-# Detection waits until exactly one authorised Pixel 9 is attached, then every
-# step runs in order. The first failing step stops the run.
+# Cable-free afterwards:
+#   scripts/pixel9-setup --tailscale --no-device
 #
-# exit: 0 success, 1 a step failed or the wait timed out, 2 usage error or the
-#       wrong device attached. See docs/pixel9-setup.md for the full flow.
+# exit: 0 success, 2 usage or bad input, 3 a step failed or the wait timed out,
+#       130 interrupted. docs/pixel9-setup.md has the flows and evidence.
+#
+# set -uo pipefail only: this script reports every failure itself, so errexit
+# would turn a handled check into a silent exit.
 set -uo pipefail
 
 ADB=${ADB:-adb}
 BSSH=${BSSH_BIN:-build/bssh}
+APK=${BSSH_APK:-android/app/build/outputs/apk/debug/app-debug.apk}
+TAILSCALE=${TAILSCALE_BIN:-tailscale}
 PORT=2718
 ACTIVITY=com.kevinmok.bssh/.MainActivity
-APK=android/app/build/outputs/apk/debug/app-debug.apk
-DAEMON_LOG=build/bsshd.log
+LOOPBACK_LOG=build/bsshd.log
+TAILSCALE_LOG=build/bsshd-tailscale.log
 
 usage() {
   cat <<'EOF'
 usage: scripts/pixel9-setup [options]
 
-Wait for exactly one authorised Pixel 9 over adb, then:
+Wait for exactly one authorised Pixel 9 over adb, then, on the loopback route:
 
   1. start the daemon on 127.0.0.1:2718 if it is not already listening
-  2. build the debug APK (android/gradlew -p android :app:assembleDebug)
+  2. build the debug APK for 127.0.0.1
   3. install it (adb install -r)
   4. adb reverse tcp:2718 tcp:2718, so the phone reaches the PC
   5. launch com.kevinmok.bssh/.MainActivity
+
+Routes:
+  (default)       loopback: adb reverse over USB or wireless adb; no cable-free use
+  --tailscale     pair a device token, build for the PC's tailnet address, push
+                  the token, start the daemon on that address and launch the app.
+                  The phone then works over mobile data with no adb.
+  --no-device     (with --tailscale) skip adb entirely: only pair if needed and
+                  start the tailnet daemon. Use it once the app is installed.
+
+Transports:
+  --wireless HOST:PORT   adb connect the phone's wireless debugging address first
+                         (pair once with: adb pair HOST:PAIRPORT)
 
 Options:
   --timeout SECS  seconds to wait for the phone; 0 waits forever (default 300)
   --serial SERIAL only accept this adb serial
   --any           accept any single attached device, not just a Pixel 9
   --no-build      skip the Gradle build and use the existing APK
-  --no-daemon     do not start the daemon; still build, install, reverse, launch
+  --no-daemon     do not start the daemon; still build, install, push and launch
+  --config PATH   config used for pairing and the daemon
+                  (default: $BSSH_CONFIG, else $HOME/.config/bssh/config.toml)
+  --name NAME     paired device name (default pixel9)
   --dry-run       detect the phone and print each step without running it
   --plain         ASCII output instead of emoji (also CLI_PLAIN=1)
   --json          print one JSON summary line instead of human output
@@ -45,8 +66,8 @@ Options:
   -h, --help      this text
 
 Environment: ADB (default adb), BSSH_BIN (default build/bssh),
-CLI_PLAIN=1 for --plain. Needs adb from the Android SDK; adb starts its own
-server when it is not running.
+BSSH_APK (default the debug APK), TAILSCALE_BIN (default tailscale),
+CLI_PLAIN=1 for --plain.
 EOF
 }
 
@@ -62,6 +83,11 @@ do_daemon=1
 any_device=0
 timeout=300
 want_serial=""
+wireless=""
+tailscale=0
+no_device=0
+config=${BSSH_CONFIG:-}
+name=pixel9
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -79,9 +105,33 @@ while [ $# -gt 0 ]; do
       want_serial=$2
       shift 2
       ;;
+    --wireless)
+      [ $# -ge 2 ] || { echo "usage error: --wireless needs HOST:PORT" >&2; exit 2; }
+      case "$2" in
+        *:*) wireless=$2 ;;
+        *) echo "usage error: --wireless expects HOST:PORT, got '$2'" >&2; exit 2 ;;
+      esac
+      case "${wireless##*:}" in
+        '' | *[!0-9]*) echo "usage error: --wireless port must be digits, got '$wireless'" >&2; exit 2 ;;
+      esac
+      want_serial=$wireless
+      shift 2
+      ;;
+    --tailscale) tailscale=1; shift ;;
+    --no-device) no_device=1; shift ;;
     --any) any_device=1; shift ;;
     --no-build) do_build=0; shift ;;
     --no-daemon) do_daemon=0; shift ;;
+    --config)
+      [ $# -ge 2 ] || { echo "usage error: --config needs PATH" >&2; exit 2; }
+      config=$2
+      shift 2
+      ;;
+    --name)
+      [ $# -ge 2 ] || { echo "usage error: --name needs NAME" >&2; exit 2; }
+      name=$2
+      shift 2
+      ;;
     --dry-run) dry_run=1; shift ;;
     --plain) plain=1; shift ;;
     --json) json=1; shift ;;
@@ -91,6 +141,16 @@ while [ $# -gt 0 ]; do
 done
 
 [ "${CLI_PLAIN:-}" = "1" ] && plain=1
+
+if [ "$no_device" -eq 1 ] && [ "$tailscale" -eq 0 ]; then
+  echo "usage error: --no-device needs --tailscale (the loopback route needs adb reverse)" >&2
+  exit 2
+fi
+
+if [ -z "$config" ]; then
+  [ -n "${HOME:-}" ] || { echo "usage error: no --config and no HOME" >&2; exit 2; }
+  config=$HOME/.config/bssh/config.toml
+fi
 
 g_ok="✅"
 g_warn="⚠️ "
@@ -106,10 +166,12 @@ fi
 DEVICE=""
 MODEL=""
 STEPS_JSON=""
+TOKEN=""
+BUILD_HOST=127.0.0.1
+TAILNET_IP=""
 
 json_escape() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
 
-# Everything below goes to stderr, so --json keeps stdout to one object.
 step() {
   [ "$json" -eq 1 ] && return 0
   [ "$quiet" -eq 1 ] && return 0
@@ -125,22 +187,26 @@ say() {
   [ "$quiet" -eq 1 ] && return 0
   printf '%s %s\n' "$g_ok" "$*"
 }
-fail() { # message, exit code
-  local message=$1 code=${2:-1}
+fail() { # message, exit code (2 usage/bad input, 3 runtime)
+  local message=$1 code=${2:-3}
   printf '%s %s\n' "$g_fail" "$message" >&2
   if [ "$json" -eq 1 ]; then
-    printf '{"ok":false,"device":"%s","model":"%s","error":"%s"}\n' \
-      "$(json_escape "$DEVICE")" "$(json_escape "$MODEL")" "$(json_escape "$message")"
+    printf '{"ok":false,"route":"%s","device":"%s","model":"%s","error":"%s"}\n' \
+      "$route_name" "$(json_escape "$DEVICE")" "$(json_escape "$MODEL")" "$(json_escape "$message")"
   fi
   exit "$code"
 }
-
-record() { # name, ok|fail
+record() {
   STEPS_JSON="${STEPS_JSON:+$STEPS_JSON,}{\"name\":\"$(json_escape "$1")\",\"ok\":$2}"
 }
 
-# One "serial<TAB>state" line per attached device; the daemon-start chatter and
-# the header line carry no tab and drop out.
+trap 'printf "\ninterrupted\n" >&2; exit 130' INT
+
+route_name=loopback
+[ "$tailscale" -eq 1 ] && route_name=tailscale
+transport=usb
+[ -n "$wireless" ] && transport=wireless
+
 read_devices() {
   "$ADB" devices 2>/dev/null |
     awk -F'\t' '{ sub(/\r$/, "") } NF >= 2 && $1 != "" { print $1 "\t" $2 }'
@@ -150,7 +216,31 @@ model_of() {
   "$ADB" -s "$1" shell getprop ro.product.model 2>/dev/null | tr -d '\r' | head -n 1
 }
 
-# Wait for one usable device. Sets DEVICE and MODEL on success.
+dir_of() {
+  case "$1" in
+    */*) printf '%s' "${1%/*}" ;;
+    *) printf '%s' "." ;;
+  esac
+}
+
+# Bounded so a tailnet address that is not this PC cannot hang the probe.
+port_open_host() { # shellcheck disable=SC2016  # $1/$2 are for the child shell
+  timeout 1 bash -c 'exec 3<>"/dev/tcp/$1/$2"' _ "$1" "$PORT" 2>/dev/null
+}
+
+connect_wireless() {
+  step "connecting adb to $wireless"
+  if [ "$dry_run" -eq 1 ]; then
+    printf '   %s connect %s\n' "$ADB" "$wireless" >&2
+    return 0
+  fi
+  local out
+  out=$("$ADB" connect "$wireless" 2>&1) || fail "adb connect $wireless failed: $out" 3
+  printf '%s\n' "$out" | grep -qi 'connected to' ||
+    fail "adb connect $wireless did not connect: $out" 3
+}
+
+# Wait for one usable device. With --wireless or --serial, that serial only.
 wait_for_device() {
   command -v "$ADB" >/dev/null 2>&1 ||
     fail "adb not found as '$ADB'; install Android platform-tools or set ADB=/path/to/adb" 2
@@ -158,8 +248,20 @@ wait_for_device() {
   local -a lines
   while :; do
     mapfile -t lines < <(read_devices)
+    status=""
+    if [ -n "$want_serial" ]; then
+      local line found=""
+      for line in "${lines[@]}"; do
+        [ "${line%%$'\t'*}" = "$want_serial" ] && found=$line
+      done
+      if [ -z "$found" ]; then
+        status="$want_serial is not attached; check the adb connection or --wireless address"
+      else
+        lines=("$found")
+      fi
+    fi
     if [ "${#lines[@]}" -eq 0 ]; then
-      status="no device attached; plug in the Pixel 9 with USB debugging on"
+      [ -n "$status" ] || status="no device attached; plug in the Pixel 9 with USB debugging on"
     elif [ "${#lines[@]}" -gt 1 ]; then
       local serials
       serials=$(cut -f1 < <(printf '%s\n' "${lines[@]}") | paste -sd ', ' -)
@@ -168,9 +270,7 @@ wait_for_device() {
       local serial state model
       serial=${lines[0]%%$'\t'*}
       state=${lines[0]#*$'\t'}
-      if [ -n "$want_serial" ] && [ "$serial" != "$want_serial" ]; then
-        status="attached $serial, waiting for $want_serial"
-      elif [ "$state" != "device" ]; then
+      if [ "$state" != "device" ]; then
         status="$serial is $state; accept the USB debugging prompt on the phone"
       else
         model=$(model_of "$serial")
@@ -187,7 +287,7 @@ wait_for_device() {
     fi
     elapsed=$((SECONDS - started))
     if [ "$timeout" -ne 0 ] && [ "$elapsed" -ge "$timeout" ]; then
-      fail "waited ${timeout}s for the phone: $status" 1
+      fail "waited ${timeout}s for the phone: $status" 3
     fi
     if [ "$status" != "$last_status" ] || [ $((elapsed - last_print)) -ge 15 ]; then
       warn "${elapsed}s: $status"
@@ -198,35 +298,65 @@ wait_for_device() {
   done
 }
 
-port_open() {
-  (exec 3<>"/dev/tcp/127.0.0.1/$PORT") 2>/dev/null
+tailnet_ip() {
+  command -v "$TAILSCALE" >/dev/null 2>&1 ||
+    fail "tailscale not found as '$TAILSCALE'; install Tailscale or set TAILSCALE_BIN=/path/to/tailscale" 2
+  local ip
+  ip=$("$TAILSCALE" ip -4 2>/dev/null | head -n 1)
+  [ -n "$ip" ] || fail "'$TAILSCALE ip -4' printed no address; sign in to Tailscale on this PC" 2
+  printf '%s' "$ip"
 }
 
-ensure_daemon() {
-  if port_open; then
-    step "daemon already listening on 127.0.0.1:$PORT"
+ensure_token() {
+  TOKEN="$(dir_of "$config")/devices/$name.token"
+  if [ -s "$TOKEN" ]; then
+    step "device token already paired: $TOKEN"
+    record token true
+    return 0
+  fi
+  if [ "$dry_run" -eq 1 ]; then
+    step "would pair $name: $BSSH pair --name $name --config $config"
+    record token true
+    return 0
+  fi
+  [ -x "$BSSH" ] || fail "no bssh binary at $BSSH to pair with; build it first" 3
+  step "pairing $name"
+  mkdir -p "$(dir_of "$config")" || fail "cannot create $(dir_of "$config")" 3
+  TOKEN=$("$BSSH" pair --name "$name" --config "$config") ||
+    fail "pairing $name failed" 3
+  [ -s "$TOKEN" ] || fail "pairing printed '$TOKEN' but no token file is there" 3
+  record token true
+}
+
+start_daemon() { # listen host, log path
+  local host=$1 log=$2
+  if port_open_host "$host"; then
+    step "daemon already listening on $host:$PORT"
     record daemon true
     return 0
   fi
   if [ "$do_daemon" -eq 0 ]; then
-    warn "nothing listens on 127.0.0.1:$PORT and --no-daemon was given"
+    warn "nothing listens on $host:$PORT and --no-daemon was given"
     record daemon false
     return 0
   fi
   [ -x "$BSSH" ] ||
-    fail "no daemon binary at $BSSH; build it: PATH=\"\$HOME/.blood/bin:\$PATH\" BLOOD_CC=\"\$PWD/scripts/cc\" blood build bssh.main -o build/bssh" 1
+    fail "no daemon binary at $BSSH; build it: PATH=\"\$HOME/.blood/bin:\$PATH\" BLOOD_CC=\"\$PWD/scripts/cc\" blood build bssh.main -o build/bssh" 3
+  local -a args=(daemon)
+  [ -f "$config" ] && args+=(--config "$config")
+  [ "$host" != "127.0.0.1" ] && args+=(--listen "$host:$PORT")
   if [ "$dry_run" -eq 1 ]; then
-    step "would start the daemon on 127.0.0.1:$PORT: $BSSH daemon > $DAEMON_LOG 2>&1 &"
+    step "would start the daemon on $host:$PORT: $BSSH ${args[*]} > $log 2>&1 &"
     record daemon true
     return 0
   fi
-  step "starting the daemon on 127.0.0.1:$PORT (log: $DAEMON_LOG)"
-  mkdir -p "$(dirname "$DAEMON_LOG")" || fail "cannot create $(dirname "$DAEMON_LOG")" 1
-  nohup "$BSSH" daemon >"$DAEMON_LOG" 2>&1 &
+  step "starting the daemon on $host:$PORT (log: $log)"
+  mkdir -p "$(dirname "$log")" || fail "cannot create $(dirname "$log")" 3
+  nohup "$BSSH" "${args[@]}" >"$log" 2>&1 &
   local pid=$! tries=0
   while [ "$tries" -lt 50 ]; do
     tries=$((tries + 1))
-    if port_open; then
+    if port_open_host "$host"; then
       step "daemon up as pid $pid"
       record daemon true
       return 0
@@ -234,7 +364,7 @@ ensure_daemon() {
     kill -0 "$pid" 2>/dev/null || break
     sleep 0.1
   done
-  fail "the daemon did not start; read $DAEMON_LOG" 1
+  fail "the daemon did not start; read $log" 3
 }
 
 run_step() { # name, command...
@@ -247,43 +377,101 @@ run_step() { # name, command...
   fi
   if ! "$@"; then
     record "$name" false
-    fail "$name failed"
+    fail "$name failed" 3
   fi
   record "$name" true
 }
 
 build_apk() {
   if [ "$do_build" -eq 1 ]; then
-    run_step build android/gradlew -p android :app:assembleDebug
+    run_step build android/gradlew -p android "-Pbssh.host=$BUILD_HOST" :app:assembleDebug
   else
     step "keeping the existing APK (--no-build)"
     record build true
   fi
   if [ "$dry_run" -eq 0 ] && [ ! -f "$APK" ]; then
     record build false
-    fail "no APK at $ROOT/$APK; drop --no-build or run scripts/check-android --build" 1
+    fail "no APK at $ROOT/$APK; drop --no-build or run scripts/check-android --build" 2
   fi
 }
 
-wait_for_device
-if [ -n "$DEVICE" ]; then
+push_token() {
+  "$ADB" -s "$DEVICE" shell "run-as com.kevinmok.bssh sh -c 'mkdir -p files && cat > files/device.token'" < "$TOKEN"
+}
+
+verify_token() {
+  local phone
+  phone=$("$ADB" -s "$DEVICE" shell run-as com.kevinmok.bssh cat files/device.token 2>/dev/null |
+    tr -d '\r\n')
+  [ "$phone" = "$(tr -d '\r\n' < "$TOKEN")" ]
+}
+
+push_and_verify_token() {
+  step "pushing $TOKEN to $DEVICE"
+  if [ "$dry_run" -eq 1 ]; then
+    printf '   %s -s %s shell "run-as com.kevinmok.bssh sh -c ..." < %s\n' \
+      "$ADB" "$DEVICE" "$TOKEN" >&2
+    record token-push true
+    return 0
+  fi
+  [ -s "$TOKEN" ] || fail "no token at $TOKEN to push" 3
+  if ! push_token; then
+    record token-push false
+    fail "pushing the device token failed" 3
+  fi
+  verify_token || {
+    record token-push false
+    fail "the app's device.token does not match $TOKEN" 3
+  }
+  record token-push true
+}
+
+if [ "$tailscale" -eq 1 ]; then
+  TAILNET_IP=$(tailnet_ip)
+  [ -n "$TAILNET_IP" ] || exit 2
+  BUILD_HOST=$TAILNET_IP
+fi
+
+[ -n "$wireless" ] && connect_wireless
+
+if [ "$no_device" -eq 0 ]; then
+  wait_for_device
   step "device $DEVICE ($MODEL)"
   [ "$dry_run" -eq 1 ] && warn "dry run: no step below is executed"
 fi
 
-ensure_daemon
-build_apk
-run_step install "$ADB" -s "$DEVICE" install -r "$APK"
-run_step reverse "$ADB" -s "$DEVICE" reverse "tcp:$PORT" "tcp:$PORT"
-run_step launch "$ADB" -s "$DEVICE" shell am start -n "$ACTIVITY"
+if [ "$tailscale" -eq 1 ]; then
+  ensure_token
+  if [ "$no_device" -eq 0 ]; then
+    build_apk
+    run_step install "$ADB" -s "$DEVICE" install -r "$APK"
+    push_and_verify_token
+  fi
+  start_daemon "$TAILNET_IP" "$TAILSCALE_LOG"
+  if [ "$no_device" -eq 0 ]; then
+    run_step launch "$ADB" -s "$DEVICE" shell am start -n "$ACTIVITY"
+  fi
+else
+  start_daemon 127.0.0.1 "$LOOPBACK_LOG"
+  build_apk
+  run_step install "$ADB" -s "$DEVICE" install -r "$APK"
+  run_step reverse "$ADB" -s "$DEVICE" reverse "tcp:$PORT" "tcp:$PORT"
+  run_step launch "$ADB" -s "$DEVICE" shell am start -n "$ACTIVITY"
+fi
 
 if [ "$json" -eq 1 ]; then
-  printf '{"ok":true,"device":"%s","model":"%s","steps":[%s]}\n' \
-    "$(json_escape "$DEVICE")" "$(json_escape "$MODEL")" "$STEPS_JSON"
+  printf '{"ok":true,"route":"%s","transport":"%s","device":"%s","model":"%s","steps":[%s]}\n' \
+    "$route_name" "$transport" "$(json_escape "$DEVICE")" "$(json_escape "$MODEL")" "$STEPS_JSON"
 elif [ "$dry_run" -eq 1 ]; then
-  say "dry run complete for $DEVICE ($MODEL)"
+  say "dry run complete ($route_name route, $transport adb)"
 else
-  say "Pixel 9 ready: daemon on 127.0.0.1:$PORT, app launched on $DEVICE"
-  say "Gboard checks for the phone are in docs/gboard-check.md"
+  if [ "$tailscale" -eq 1 ]; then
+    say "Pixel 9 ready on Tailscale: daemon on $TAILNET_IP:$PORT, paired as $name"
+    [ "$no_device" -eq 0 ] && say "app launched; the phone works over mobile data with no adb"
+    [ "$no_device" -eq 1 ] && say "open the app on the phone; no adb is needed from here"
+  else
+    say "Pixel 9 ready: daemon on 127.0.0.1:$PORT, app launched on $DEVICE"
+    say "Gboard checks for the phone are in docs/gboard-check.md"
+  fi
 fi
 exit 0
