@@ -171,7 +171,24 @@ scripts/check-android --capture    # screencap to assets/bssh-android-terminal.p
 ```
 
 `scripts/check-android` takes one action per run and needs exactly one
-attached device; `--plain` switches to ASCII output. Gboard behaviour is
+attached device; `--plain` switches to ASCII output.
+
+Once the Pixel 9 is plugged in, `scripts/pixel9-setup` waits for exactly one
+authorised Pixel 9 over adb, then starts the daemon if nothing listens on
+`127.0.0.1:2718`, builds the APK, installs it, maps the port back to the PC
+and launches the app, so the phone connects in one command:
+
+```bash
+scripts/pixel9-setup                  # waits up to 300s for the phone
+scripts/pixel9-setup --timeout 0      # waits forever
+scripts/pixel9-setup --dry-run --plain  # print the steps without running them
+```
+
+It exits 0 on success, 1 when a step fails or the wait times out, and 2 on a
+usage error, more than one attached device, or a device that is not a Pixel 9
+(`--any` accepts another phone). `--serial`, `--no-build` and `--no-daemon`
+narrow the run; [docs/pixel9-setup.md](docs/pixel9-setup.md) has the details
+and the exit codes. Gboard behaviour is
 checked by hand on the Pixel 9 with
 [docs/gboard-check.md](docs/gboard-check.md): swipe a word, accept a
 suggestion, correct a committed word and use Ctrl-C. Those device steps are

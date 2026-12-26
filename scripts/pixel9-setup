@@ -1,0 +1,289 @@
+#!/usr/bin/env bash
+# Wait for the Pixel 9 over adb, then set up the BSSH Android client end to end:
+# start the daemon if nothing listens on 127.0.0.1:2718, build the debug APK,
+# install it, map tcp:2718 back to the PC and launch the app.
+#
+# Plug the phone in and run:
+#   scripts/pixel9-setup
+#
+# Detection waits until exactly one authorised Pixel 9 is attached, then every
+# step runs in order. The first failing step stops the run.
+#
+# exit: 0 success, 1 a step failed or the wait timed out, 2 usage error or the
+#       wrong device attached. See docs/pixel9-setup.md for the full flow.
+set -uo pipefail
+
+ADB=${ADB:-adb}
+BSSH=${BSSH_BIN:-build/bssh}
+PORT=2718
+ACTIVITY=com.kevinmok.bssh/.MainActivity
+APK=android/app/build/outputs/apk/debug/app-debug.apk
+DAEMON_LOG=build/bsshd.log
+
+usage() {
+  cat <<'EOF'
+usage: scripts/pixel9-setup [options]
+
+Wait for exactly one authorised Pixel 9 over adb, then:
+
+  1. start the daemon on 127.0.0.1:2718 if it is not already listening
+  2. build the debug APK (android/gradlew -p android :app:assembleDebug)
+  3. install it (adb install -r)
+  4. adb reverse tcp:2718 tcp:2718, so the phone reaches the PC
+  5. launch com.kevinmok.bssh/.MainActivity
+
+Options:
+  --timeout SECS  seconds to wait for the phone; 0 waits forever (default 300)
+  --serial SERIAL only accept this adb serial
+  --any           accept any single attached device, not just a Pixel 9
+  --no-build      skip the Gradle build and use the existing APK
+  --no-daemon     do not start the daemon; still build, install, reverse, launch
+  --dry-run       detect the phone and print each step without running it
+  --plain         ASCII output instead of emoji (also CLI_PLAIN=1)
+  --json          print one JSON summary line instead of human output
+  --quiet         suppress progress; failures still print
+  -h, --help      this text
+
+Environment: ADB (default adb), BSSH_BIN (default build/bssh),
+CLI_PLAIN=1 for --plain. Needs adb from the Android SDK; adb starts its own
+server when it is not running.
+EOF
+}
+
+cd "$(dirname "$0")/.." || { echo "pixel9-setup: cannot cd to the repository root" >&2; exit 2; }
+ROOT=$PWD
+
+plain=0
+json=0
+quiet=0
+dry_run=0
+do_build=1
+do_daemon=1
+any_device=0
+timeout=300
+want_serial=""
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -h | --help) usage; exit 0 ;;
+    --timeout)
+      [ $# -ge 2 ] || { echo "usage error: --timeout needs SECS" >&2; exit 2; }
+      case "$2" in
+        '' | *[!0-9]*) echo "usage error: --timeout must be whole seconds, got '$2'" >&2; exit 2 ;;
+      esac
+      timeout=$2
+      shift 2
+      ;;
+    --serial)
+      [ $# -ge 2 ] || { echo "usage error: --serial needs SERIAL" >&2; exit 2; }
+      want_serial=$2
+      shift 2
+      ;;
+    --any) any_device=1; shift ;;
+    --no-build) do_build=0; shift ;;
+    --no-daemon) do_daemon=0; shift ;;
+    --dry-run) dry_run=1; shift ;;
+    --plain) plain=1; shift ;;
+    --json) json=1; shift ;;
+    --quiet) quiet=1; shift ;;
+    *) echo "usage error: unexpected argument: $1" >&2; usage >&2; exit 2 ;;
+  esac
+done
+
+[ "${CLI_PLAIN:-}" = "1" ] && plain=1
+
+g_ok="✅"
+g_warn="⚠️ "
+g_fail="❌"
+g_step="🔧"
+if [ "$plain" -eq 1 ]; then
+  g_ok="PASS"
+  g_warn="WARN "
+  g_fail="FAIL"
+  g_step="=="
+fi
+
+DEVICE=""
+MODEL=""
+STEPS_JSON=""
+
+json_escape() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
+
+# Everything below goes to stderr, so --json keeps stdout to one object.
+step() {
+  [ "$json" -eq 1 ] && return 0
+  [ "$quiet" -eq 1 ] && return 0
+  printf '%s %s\n' "$g_step" "$*" >&2
+}
+warn() {
+  [ "$json" -eq 1 ] && return 0
+  [ "$quiet" -eq 1 ] && return 0
+  printf '%s%s\n' "$g_warn" "$*" >&2
+}
+say() {
+  [ "$json" -eq 1 ] && return 0
+  [ "$quiet" -eq 1 ] && return 0
+  printf '%s %s\n' "$g_ok" "$*"
+}
+fail() { # message, exit code
+  local message=$1 code=${2:-1}
+  printf '%s %s\n' "$g_fail" "$message" >&2
+  if [ "$json" -eq 1 ]; then
+    printf '{"ok":false,"device":"%s","model":"%s","error":"%s"}\n' \
+      "$(json_escape "$DEVICE")" "$(json_escape "$MODEL")" "$(json_escape "$message")"
+  fi
+  exit "$code"
+}
+
+record() { # name, ok|fail
+  STEPS_JSON="${STEPS_JSON:+$STEPS_JSON,}{\"name\":\"$(json_escape "$1")\",\"ok\":$2}"
+}
+
+# One "serial<TAB>state" line per attached device; the daemon-start chatter and
+# the header line carry no tab and drop out.
+read_devices() {
+  "$ADB" devices 2>/dev/null |
+    awk -F'\t' '{ sub(/\r$/, "") } NF >= 2 && $1 != "" { print $1 "\t" $2 }'
+}
+
+model_of() {
+  "$ADB" -s "$1" shell getprop ro.product.model 2>/dev/null | tr -d '\r' | head -n 1
+}
+
+# Wait for one usable device. Sets DEVICE and MODEL on success.
+wait_for_device() {
+  command -v "$ADB" >/dev/null 2>&1 ||
+    fail "adb not found as '$ADB'; install Android platform-tools or set ADB=/path/to/adb" 2
+  local started=$SECONDS elapsed status last_status="" last_print=-100
+  local -a lines
+  while :; do
+    mapfile -t lines < <(read_devices)
+    if [ "${#lines[@]}" -eq 0 ]; then
+      status="no device attached; plug in the Pixel 9 with USB debugging on"
+    elif [ "${#lines[@]}" -gt 1 ]; then
+      local serials
+      serials=$(cut -f1 < <(printf '%s\n' "${lines[@]}") | paste -sd ', ' -)
+      fail "more than one device attached ($serials); unplug the others or pass --serial SERIAL" 2
+    else
+      local serial state model
+      serial=${lines[0]%%$'\t'*}
+      state=${lines[0]#*$'\t'}
+      if [ -n "$want_serial" ] && [ "$serial" != "$want_serial" ]; then
+        status="attached $serial, waiting for $want_serial"
+      elif [ "$state" != "device" ]; then
+        status="$serial is $state; accept the USB debugging prompt on the phone"
+      else
+        model=$(model_of "$serial")
+        if [ -z "$model" ]; then
+          status="attached $serial, waiting for it to answer getprop"
+        elif [ "$any_device" -eq 0 ] && ! printf '%s' "$model" | grep -qi 'pixel 9'; then
+          fail "attached device '$serial' reports model '$model', not a Pixel 9; pass --any to use it" 2
+        else
+          DEVICE=$serial
+          MODEL=$model
+          return 0
+        fi
+      fi
+    fi
+    elapsed=$((SECONDS - started))
+    if [ "$timeout" -ne 0 ] && [ "$elapsed" -ge "$timeout" ]; then
+      fail "waited ${timeout}s for the phone: $status" 1
+    fi
+    if [ "$status" != "$last_status" ] || [ $((elapsed - last_print)) -ge 15 ]; then
+      warn "${elapsed}s: $status"
+      last_status=$status
+      last_print=$elapsed
+    fi
+    sleep 1
+  done
+}
+
+port_open() {
+  (exec 3<>"/dev/tcp/127.0.0.1/$PORT") 2>/dev/null
+}
+
+ensure_daemon() {
+  if port_open; then
+    step "daemon already listening on 127.0.0.1:$PORT"
+    record daemon true
+    return 0
+  fi
+  if [ "$do_daemon" -eq 0 ]; then
+    warn "nothing listens on 127.0.0.1:$PORT and --no-daemon was given"
+    record daemon false
+    return 0
+  fi
+  [ -x "$BSSH" ] ||
+    fail "no daemon binary at $BSSH; build it: PATH=\"\$HOME/.blood/bin:\$PATH\" BLOOD_CC=\"\$PWD/scripts/cc\" blood build bssh.main -o build/bssh" 1
+  if [ "$dry_run" -eq 1 ]; then
+    step "would start the daemon on 127.0.0.1:$PORT: $BSSH daemon > $DAEMON_LOG 2>&1 &"
+    record daemon true
+    return 0
+  fi
+  step "starting the daemon on 127.0.0.1:$PORT (log: $DAEMON_LOG)"
+  mkdir -p "$(dirname "$DAEMON_LOG")" || fail "cannot create $(dirname "$DAEMON_LOG")" 1
+  nohup "$BSSH" daemon >"$DAEMON_LOG" 2>&1 &
+  local pid=$! tries=0
+  while [ "$tries" -lt 50 ]; do
+    tries=$((tries + 1))
+    if port_open; then
+      step "daemon up as pid $pid"
+      record daemon true
+      return 0
+    fi
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 0.1
+  done
+  fail "the daemon did not start; read $DAEMON_LOG" 1
+}
+
+run_step() { # name, command...
+  local name=$1
+  shift
+  step "running: $*"
+  if [ "$dry_run" -eq 1 ]; then
+    record "$name" true
+    return 0
+  fi
+  if ! "$@"; then
+    record "$name" false
+    fail "$name failed"
+  fi
+  record "$name" true
+}
+
+build_apk() {
+  if [ "$do_build" -eq 1 ]; then
+    run_step build android/gradlew -p android :app:assembleDebug
+  else
+    step "keeping the existing APK (--no-build)"
+    record build true
+  fi
+  if [ "$dry_run" -eq 0 ] && [ ! -f "$APK" ]; then
+    record build false
+    fail "no APK at $ROOT/$APK; drop --no-build or run scripts/check-android --build" 1
+  fi
+}
+
+wait_for_device
+if [ -n "$DEVICE" ]; then
+  step "device $DEVICE ($MODEL)"
+  [ "$dry_run" -eq 1 ] && warn "dry run: no step below is executed"
+fi
+
+ensure_daemon
+build_apk
+run_step install "$ADB" -s "$DEVICE" install -r "$APK"
+run_step reverse "$ADB" -s "$DEVICE" reverse "tcp:$PORT" "tcp:$PORT"
+run_step launch "$ADB" -s "$DEVICE" shell am start -n "$ACTIVITY"
+
+if [ "$json" -eq 1 ]; then
+  printf '{"ok":true,"device":"%s","model":"%s","steps":[%s]}\n' \
+    "$(json_escape "$DEVICE")" "$(json_escape "$MODEL")" "$STEPS_JSON"
+elif [ "$dry_run" -eq 1 ]; then
+  say "dry run complete for $DEVICE ($MODEL)"
+else
+  say "Pixel 9 ready: daemon on 127.0.0.1:$PORT, app launched on $DEVICE"
+  say "Gboard checks for the phone are in docs/gboard-check.md"
+fi
+exit 0
