@@ -30,11 +30,22 @@ tcp:2718 and launch the app.
 | Bad flag | `scripts/pixel9-setup --bogus` | exit 2, names `--bogus` |
 | Unit and stub-adb suite | `python3 tests/test-pixel9-setup.py` | 14 tests pass |
 | Real adb, no phone | `scripts/pixel9-setup --plain --timeout 2` | exit 1, `no device attached` |
-| Real Pixel 9 run | `scripts/pixel9-setup` | pending: no device attached on 2026-12-26 |
+| Real Pixel 9 run | `scripts/pixel9-setup` | pass 2026-12-26: detected the Pixel 9, daemon, build, install, reverse and launch, exit 0 |
 
-Blocked on hardware: the phone this PC sees is `18d1:4ee1` (MTP, no adb
-interface) and `adb devices` is empty, so USB debugging is not on yet.
-Re-run the same command once `adb devices` lists the serial.
+The real run printed `Pixel 9 ready: daemon on 127.0.0.1:2718, app launched`,
+and the state it left behind was checked on the same phone:
+
+| Evidence | Command | Result |
+| --- | --- | --- |
+| Device in `device` state | `adb devices -l` | one Pixel 9, state `device` |
+| Port mapped | `adb reverse --list` | `UsbFfs tcp:2718 tcp:2718` |
+| Daemon listening | `ss -ltnp` | `127.0.0.1:2718`, `bssh` pid present |
+| App running | `adb shell pidof com.kevinmok.bssh` | a pid |
+| App session reachable | `build/bssh list` | `s1` and `s2` alive on `/usr/bin/fish`, the phone's own session included |
+| Phone screen | user check | header reads `BSSH session s2 pid=2703381` with a DISCONNECT button and a Fish prompt in `~/linux-config` |
+
+Detection needed USB debugging unlocked on the phone first; the earlier
+`18d1:4ee1` MTP-only enumeration was the symptom, not a script defect.
 
 ## Files
 

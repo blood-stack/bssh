@@ -54,7 +54,8 @@ live daemon session on the cached emulator.
 Phase 3 adds the paired Pixel 9 route over Tailscale: the daemon binds only to
 loopback or a Tailscale address, and every remote request has to carry a
 paired device token. The PIN is stored on the PC but not enforced yet. The
-on-device Pixel 9 and Gboard runs are still pending.
+Pixel 9 setup and the app's live session passed on the real phone on
+2026-12-26 (`scripts/pixel9-setup`); the Gboard checks are still pending.
 Phase 1 and 2 cards record their commit, done-check and evidence in
 `plans/bssh.md`; phase 3 cards do the same in `plans/bssh-phase3.md`.
 
@@ -87,6 +88,7 @@ Phase 1 and 2 cards record their commit, done-check and evidence in
 | `android-token` | done |
 | `android-connect` | done |
 | `readme-auth` | done |
+| `pixel9-setup` | done |
 
 </details>
 

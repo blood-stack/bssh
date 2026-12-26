@@ -75,9 +75,11 @@ stub.
 
 The detection path was also run against the real `adb` on this PC with no
 phone attached: it printed `no device attached; plug in the Pixel 9 with USB
-debugging on` and exited 1 at the 2-second timeout. A full run on the Pixel 9
-is still pending because no device is attached; when it passes, the Gboard
-steps in [docs/gboard-check.md](docs/gboard-check.md) are the next check.
+debugging on` and exited 1 at the 2-second timeout. The full run then passed
+on the Pixel 9: it detected the phone, started the daemon, built and
+installed the APK, mapped `tcp:2718` and launched the app, which connected to
+session `s1` at the phone's 52x56 size. Gboard behaviour is still checked by
+hand with [docs/gboard-check.md](docs/gboard-check.md).
 
 ## Troubleshooting
 
