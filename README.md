@@ -201,7 +201,7 @@ and launches the app, so the phone connects in one command:
 scripts/pixel9-setup                    # loopback route over adb, waits up to 300s
 scripts/pixel9-setup --tailscale        # install and pair for the cable-free route
 scripts/pixel9-setup --tailscale --no-device  # later: tailnet daemon, no adb
-scripts/pixel9-setup --wireless 192.168.1.20:41003  # wireless adb instead of USB
+scripts/pixel9-setup --wireless PHONE_IP:PORT   # wireless adb, address from Wireless debugging
 ```
 
 The default loopback route re-runs `adb reverse` every time, so it needs the

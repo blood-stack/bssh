@@ -53,8 +53,8 @@ There is no `adb reverse` on this route.
 Wireless adb, on the same Wi-Fi, still uses the loopback route:
 
 ```bash
-adb pair 192.168.1.20:37311      # pairing port and code from Wireless debugging
-scripts/pixel9-setup --wireless 192.168.1.20:41003
+adb pair PHONE_IP:PAIR_PORT                # once; port and code from Wireless debugging
+scripts/pixel9-setup --wireless PHONE_IP:PORT
 ```
 
 The pair command is one-time and asks for the code shown on the phone; the

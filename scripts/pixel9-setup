@@ -235,9 +235,9 @@ connect_wireless() {
     return 0
   fi
   local out
-  out=$("$ADB" connect "$wireless" 2>&1) || fail "adb connect $wireless failed: $out" 3
+  out=$(timeout 15 "$ADB" connect "$wireless" 2>&1) || fail "adb connect $wireless failed: $out" 3
   printf '%s\n' "$out" | grep -qi 'connected to' ||
-    fail "adb connect $wireless did not connect: $out" 3
+    fail "adb connect $wireless did not connect: $out (use the IP address and port from Developer options > Wireless debugging, pair once with adb pair before the first connect)" 3
 }
 
 # Wait for one usable device. With --wireless or --serial, that serial only.
