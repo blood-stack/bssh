@@ -112,7 +112,7 @@ class Pixel9SetupTest(unittest.TestCase):
             "STUB_LOG": str(self.log),
             "STUB_STATE": str(self.state),
             "STUB_TOKEN": str(self.phone_token),
-            "STUB_TAILNET_IP": "100.64.0.7",
+            "STUB_TAILNET_IP": "tailnet.test",
         }
         self.env.pop("CLI_PLAIN", None)
         self.env.pop("BSSH_CONFIG", None)
@@ -219,18 +219,18 @@ class Pixel9SetupTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_wireless_dry_run_connects_and_filters(self) -> None:
-        self.one_device(serial="10.0.0.5:5555")
+        self.one_device(serial="phone.test:5555")
         result = self.run_script(
-            "--plain", "--dry-run", "--wireless", "10.0.0.5:5555", "--timeout", "5"
+            "--plain", "--dry-run", "--wireless", "phone.test:5555", "--timeout", "5"
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("connect 10.0.0.5:5555", result.stderr)
+        self.assertIn("connect phone.test:5555", result.stderr)
         self.assertIn("wireless adb", result.stdout)
         self.assertIn("reverse tcp:2718 tcp:2718", result.stderr)
 
     def test_wireless_connect_failure_exits_three(self) -> None:
         self.env["STUB_FAIL"] = "connect"
-        result = self.run_script("--plain", "--wireless", "10.0.0.5:5555", "--timeout", "5")
+        result = self.run_script("--plain", "--wireless", "phone.test:5555", "--timeout", "5")
         self.assertEqual(result.returncode, 3)
         self.assertIn("adb connect", result.stderr)
 
@@ -311,8 +311,8 @@ class Pixel9SetupTest(unittest.TestCase):
         self.one_device()
         result = self.run_script("--plain", "--dry-run", "--tailscale", "--timeout", "5")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("-Pbssh.host=100.64.0.7 :app:assembleDebug", result.stderr)
-        self.assertIn("--listen 100.64.0.7:2718", result.stderr)
+        self.assertIn("-Pbssh.host=tailnet.test :app:assembleDebug", result.stderr)
+        self.assertIn("--listen tailnet.test:2718", result.stderr)
         self.assertIn("would pair pixel9", result.stderr)
         self.assertNotIn("reverse tcp:2718", result.stderr)
         self.assertIn("tailscale route, usb adb", result.stdout)
@@ -338,7 +338,7 @@ class Pixel9SetupTest(unittest.TestCase):
     def test_tailscale_no_device_dry_run(self) -> None:
         result = self.run_script("--plain", "--dry-run", "--tailscale", "--no-device")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("--listen 100.64.0.7:2718", result.stderr)
+        self.assertIn("--listen tailnet.test:2718", result.stderr)
         self.assertNotIn("no device attached", result.stderr)
         self.assertIn("dry run complete (tailscale route", result.stdout)
 
