@@ -1,4 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">BSSH</string>
+    <string name="new_tab">New tab</string>
+    <string name="no_tabs">No sessions</string>
+    <string name="no_sessions">No sessions · tap + to start one</string>
+    <string name="default_tab_title">shell</string>
+    <string name="starting_session">Starting session…</string>
+    <string name="tab_description">Tab %1$d: %2$s</string>
+    <string name="tab_live">live</string>
+    <string name="tab_ended">ended</string>
+    <string name="close_tab">Close tab</string>
+    <string name="close_tab_title">Close tab %1$d:%2$s?</string>
+    <string name="close_tab_message">The shell on the PC exits when its tab closes.</string>
+    <string name="cancel">Cancel</string>
+    <string name="not_paired">Not paired</string>
+    <string name="disconnected">Disconnected</string>
 </resources>

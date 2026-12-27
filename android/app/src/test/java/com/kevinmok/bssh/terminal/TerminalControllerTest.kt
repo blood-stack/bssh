@@ -164,6 +164,20 @@ class TerminalControllerTest {
     }
 
     @Test
+    fun attachEndKeepsTheFinalOutputOnTheScreen() {
+        val ops = FakeOps()
+        val subject = controller(ops)
+        subject.connect()
+
+        ops.onEvent!!.invoke(ServerEvent.Output("s1", 1, "done".toByteArray()))
+        ops.onEnd!!.invoke(null)
+
+        assertFalse(subject.connected)
+        assertNotNull(subject.session)
+        assertTrue(subject.session!!.emulator.screen.transcriptText.contains("done"))
+    }
+
+    @Test
     fun attachFailureMarksTheSessionDisconnected() {
         val ops = FakeOps()
         val ends = ArrayList<Throwable?>()

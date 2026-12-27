@@ -161,10 +161,10 @@ class TerminalController(
         }
     }
 
+    /** Stop streaming but keep [session], so an ended tab still shows its last output. */
     private fun handleEnd(error: Throwable?) {
         connected = false
         sessionId = null
-        session = null
         onEnd(error)
     }
 

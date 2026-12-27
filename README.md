@@ -58,6 +58,8 @@ loopback or a Tailscale address, and every remote request has to carry a
 paired device token. The PIN is stored on the PC but not enforced yet. The
 Pixel 9 setup and the app's live session passed on the real phone on
 2026-12-26 (`scripts/pixel9-setup`); the Gboard checks are still pending.
+The app now shows every daemon session as a horizontal tmux-style tab, so
+several PC shells stay usable from the phone at once.
 Phase 1 and 2 cards record their commit, done-check and evidence in
 `plans/bssh.md`; phase 3 cards do the same in `plans/bssh-phase3.md`.
 
@@ -171,7 +173,15 @@ attach, the same process and directory remain.
 Termux terminal view and sends keystrokes back over the same JSON line
 protocol, so the phone drives the same sessions as the PC client.
 
-![The BSSH app on an Android emulator: the header reads BSSH, session s4 pid=974325, with a DISCONNECT button; the terminal shows the bssh-demo$ prompt, the command printf "BSSH: real daemon, real PTY\n"; ls /tmp/bssh-demo, its output, and the files notes.md and welcome.txt](assets/bssh-android-terminal.png)
+Every daemon session is a horizontal tab in a tmux-style strip along the top.
+Tapping a tab brings its terminal to the front, `+` opens another session on
+the PC, and the active tab's `×` (or a long press on any tab) closes it after a
+confirmation that ends the PC shell. Tabs keep running while another one is in
+front, so a long build in one tab does not stop you typing in another. The
+bottom status line shows the active session id, its shell, `live` or `ended`,
+and the route.
+
+![The BSSH app on an Android emulator: a horizontal tab strip reads 1:bash in a blue-outlined selected chip with a green dot and a ×, then 2:bash with a green dot, then a + button; the terminal below shows the bssh-demo$ prompt, the command ls, and its output notes.md and welcome.txt; the bottom status line reads session s4 · bash · live · local](assets/bssh-android-terminal.png)
 
 Phase 2 reaches the daemon over loopback: `adb reverse tcp:2718 tcp:2718`
 maps the phone's `127.0.0.1:2718` to the PC. For the Tailscale route, build
