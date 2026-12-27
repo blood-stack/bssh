@@ -4,6 +4,7 @@ plugins {
 }
 
 val bsshHost = providers.gradleProperty("bssh.host").getOrElse("127.0.0.1")
+val bsshTailnetHost = providers.gradleProperty("bssh.tailnetHost").getOrElse("")
 
 android {
     namespace = "com.kevinmok.bssh"
@@ -20,6 +21,7 @@ android {
         versionCode = 1
         versionName = "0.2.0"
         buildConfigField("String", "BSSH_HOST", "\"$bsshHost\"")
+        buildConfigField("String", "BSSH_TAILNET_HOST", "\"$bsshTailnetHost\"")
         buildConfigField("int", "BSSH_PORT", "2718")
     }
 

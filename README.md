@@ -198,6 +198,18 @@ scripts/check-android --capture    # screencap to assets/bssh-android-terminal.p
 `scripts/check-android` takes one action per run and needs exactly one
 attached device; `--plain` switches to ASCII output.
 
+One APK now carries both routes: it probes `127.0.0.1` (the `adb reverse`
+route) first and falls back to the PC's tailnet address, so the same install
+works on Wi-Fi and on mobile data. The status line shows `· local` or
+`· tailnet`.
+[`scripts/phone-update`](docs/phone-update.md) rebuilds that APK, installs it
+over adb, pushes the paired token and leaves both daemons running:
+
+```bash
+scripts/phone-update                      # at home, auto-discovers wireless adb
+scripts/phone-update --no-device          # on mobile data, refresh daemons only
+```
+
 Once the Pixel 9 is plugged in, `scripts/pixel9-setup` waits for exactly one
 authorised Pixel 9 over adb, then starts the daemon if nothing listens on
 `127.0.0.1:2718`, builds the APK, installs it, maps the port back to the PC

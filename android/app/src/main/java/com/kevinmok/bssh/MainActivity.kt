@@ -14,6 +14,8 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import com.kevinmok.bssh.daemon.DaemonClient
 import com.kevinmok.bssh.daemon.DaemonException
+import com.kevinmok.bssh.daemon.candidateHosts
+import com.kevinmok.bssh.daemon.firstReachable
 import com.kevinmok.bssh.terminal.Screen
 import com.kevinmok.bssh.terminal.TerminalController
 import com.termux.terminal.TerminalSession
@@ -46,7 +48,9 @@ class MainActivity : Activity() {
     private lateinit var terminalView: TerminalView
     private lateinit var statusView: TextView
 
+    @Volatile
     private var client: DaemonClient? = null
+    @Volatile
     private var controller: TerminalController? = null
 
     /** Output arrived on the attach thread; repaint on the UI thread. */
@@ -168,19 +172,23 @@ class MainActivity : Activity() {
         )
         setContentView(root)
 
-        val newClient = DaemonClient(BuildConfig.BSSH_HOST, BuildConfig.BSSH_PORT, deviceToken())
-        client = newClient
-        val newController = TerminalController(newClient, screen, onEnd = { error -> showDisconnected(error) })
-        controller = newController
-
         Thread({
             try {
+                val hosts = candidateHosts(BuildConfig.BSSH_HOST, BuildConfig.BSSH_TAILNET_HOST)
+                val host = firstReachable(hosts, BuildConfig.BSSH_PORT) ?: hosts.firstOrNull()
+                    ?: BuildConfig.BSSH_HOST
+                val newClient = DaemonClient(host, BuildConfig.BSSH_PORT, deviceToken())
+                client = newClient
+                val newController = TerminalController(newClient, screen, onEnd = { error -> showDisconnected(error) })
+                controller = newController
                 val id = newController.connect()
                 val pid = runCatching { newClient.list().firstOrNull { it.id == id }?.pid }.getOrNull()
                 runOnUiThread {
                     val session = newController.session ?: return@runOnUiThread
                     terminalView.attachSession(session)
-                    statusView.text = if (pid != null) "session $id pid=$pid" else "session $id"
+                    val route = if (host == BuildConfig.BSSH_HOST) "local" else "tailnet"
+                    val status = if (pid != null) "session $id pid=$pid" else "session $id"
+                    statusView.text = "$status · $route"
                     terminalView.requestFocus()
                     getSystemService(InputMethodManager::class.java)
                         ?.showSoftInput(terminalView, InputMethodManager.SHOW_IMPLICIT)
