@@ -1,5 +1,7 @@
 # BSSH
 
+![BSSH banner: a red prompt caret and cursor bar with one blood drop on a black rounded tile, the wordmark BSSH, and the line "Reconnect to the same shell."](assets/bssh-banner.png)
+
 **An Android terminal for a Linux PC: Fish and Bash sessions survive a dropped
 connection, and the phone reattaches to the same running process.**
 
@@ -176,7 +178,11 @@ maps the phone's `127.0.0.1:2718` to the PC. For the Tailscale route, build
 with `-Pbssh.host` set to the PC's address and copy the paired token to
 `files/device.token`; [Pair A Phone](#pair-a-phone) lists the commands. Build
 it with JDK 17 and the Android SDK (`compileSdk 36`); the app targets
-`minSdk 26`. The screenshot
+`minSdk 26`. The launcher icon is the red Drop prompt mark on a black tile:
+`assets/logo.svg` is the full-colour mark, `assets/logo-mono.svg` the
+one-colour cut, `assets/ic_launcher_foreground.svg` the adaptive foreground,
+and `assets/bssh-logo-grid.png` records the four candidate directions it was
+chosen from. The screenshot
 was captured headless on the cached `Medium_Phone_API_36.1` emulator with a
 Bash session whose prompt is `bssh-demo$ `, so no user or host name appears.
 
