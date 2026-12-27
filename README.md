@@ -208,6 +208,7 @@ over adb, pushes the paired token and leaves both daemons running:
 ```bash
 scripts/phone-update                      # at home, auto-discovers wireless adb
 scripts/phone-update --no-device          # on mobile data, refresh daemons only
+scripts/phone-update --serve              # also publish the APK on the tailnet
 ```
 
 Once the Pixel 9 is plugged in, `scripts/pixel9-setup` waits for exactly one

@@ -28,6 +28,8 @@ SERIAL_FILTER=""
 ACTIVITY=com.kevinmok.bssh/.MainActivity
 LOOPBACK_LOG=build/bsshd.log
 TAILSCALE_LOG=build/bsshd-tailscale.log
+APK_SERVE_LOG=build/apk-server.log
+APK_SERVE_PORT=${BSSH_SERVE_PORT:-8080}
 
 usage() {
   cat <<'EOF'
@@ -43,6 +45,9 @@ Build one APK that connects over either route, then update the Pixel 9:
 On mobile data run --no-device: only the daemons are refreshed, and the
 already-installed app falls back to the tailnet address by itself.
 
+With --serve, the debug APK is also published over the tailnet so the phone can
+open the URL and reinstall at any time, without adb.
+
 Options:
   --wireless HOST:PORT  adb connect this wireless-debugging address first
   --serial SERIAL       only accept this adb serial
@@ -55,6 +60,8 @@ Options:
   --name NAME           paired device name (default pixel9)
   --timeout SECS        seconds to wait for a device; 0 waits forever
                         (default 300; only used when adb work is requested)
+  --serve               publish the APK on the tailnet for browser reinstalls
+  --serve-port PORT     port for --serve (default 8080)
   --dry-run             print every step without running it
   --plain               ASCII output instead of emoji (also CLI_PLAIN=1)
   --json                print one JSON summary line instead of human output
@@ -64,7 +71,7 @@ Options:
 Environment: ADB (default adb), BSSH_BIN (default build/bssh),
 BSSH_APK (default the debug APK), TAILSCALE_BIN (default tailscale),
 GRADLEW (default android/gradlew),
-BSSH_CONFIG, CLI_PLAIN=1 for --plain.
+BSSH_CONFIG, BSSH_SERVE_PORT (default 8080), CLI_PLAIN=1 for --plain.
 EOF
 }
 
@@ -78,6 +85,7 @@ dry_run=0
 do_build=1
 do_daemon=1
 do_device=1
+do_serve=0
 any_device=0
 timeout=300
 wireless=""
@@ -122,6 +130,15 @@ while [ $# -gt 0 ]; do
       name=$2
       shift 2
       ;;
+    --serve) do_serve=1; shift ;;
+    --serve-port)
+      [ $# -ge 2 ] || { echo "usage error: --serve-port needs PORT" >&2; exit 2; }
+      case "$2" in
+        '' | *[!0-9]*) echo "usage error: --serve-port must be digits, got '$2'" >&2; exit 2 ;;
+      esac
+      APK_SERVE_PORT=$2
+      shift 2
+      ;;
     --no-device) do_device=0; shift ;;
     --no-build) do_build=0; shift ;;
     --no-daemon) do_daemon=0; shift ;;
@@ -157,6 +174,7 @@ MODEL=""
 TAILNET_IP=""
 STEPS_JSON=""
 TOKEN=""
+APK_URL=""
 
 json_escape() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
 
@@ -206,8 +224,9 @@ dir_of() {
   esac
 }
 
-port_open_host() { # host
-  timeout 1 bash -c 'exec 3<>"/dev/tcp/$1/$2"' _ "$1" "$PORT" 2>/dev/null
+port_open_host() { # host, port (default the daemon port)
+  local host=$1 port=${2:-$PORT}
+  timeout 1 bash -c 'exec 3<>"/dev/tcp/$1/$2"' _ "$host" "$port" 2>/dev/null
 }
 
 discover_wireless() {
@@ -403,6 +422,42 @@ push_and_verify_token() {
   record token-push true
 }
 
+serve_apk() { # host
+  local host=$1 dir url
+  dir=$(cd "$(dirname "$APK")" && pwd) || fail "no APK directory for $APK" 3
+  [ -f "$APK" ] || fail "no APK at $APK to serve; drop --no-build" 2
+  url="http://$host:$APK_SERVE_PORT/$(basename "$APK")"
+  if port_open_host "$host" "$APK_SERVE_PORT"; then
+    step "APK already served on $host:$APK_SERVE_PORT"
+    APK_URL=$url
+    record serve true
+    return 0
+  fi
+  command -v python3 >/dev/null 2>&1 ||
+    fail "python3 not found; it serves the APK" 2
+  if [ "$dry_run" -eq 1 ]; then
+    step "would serve $dir on $host:$APK_SERVE_PORT (log: $APK_SERVE_LOG)"
+    APK_URL=$url
+    record serve true
+    return 0
+  fi
+  step "serving $dir on $host:$APK_SERVE_PORT (log: $APK_SERVE_LOG)"
+  mkdir -p "$(dirname "$APK_SERVE_LOG")" || fail "cannot create $(dirname "$APK_SERVE_LOG")" 3
+  nohup python3 -m http.server "$APK_SERVE_PORT" --bind "$host" --directory "$dir"     >"$APK_SERVE_LOG" 2>&1 &
+  local pid=$! tries=0
+  while [ "$tries" -lt 50 ]; do
+    tries=$((tries + 1))
+    if port_open_host "$host" "$APK_SERVE_PORT"; then
+      APK_URL=$url
+      record serve true
+      return 0
+    fi
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 0.1
+  done
+  fail "the APK server did not start; read $APK_SERVE_LOG" 3
+}
+
 TAILNET_IP=$(tailnet_ip) || TAILNET_IP=""
 if [ -z "$TAILNET_IP" ]; then
   warn "no tailnet address (tailscale ip -4 printed nothing); building a loopback-only APK"
@@ -438,22 +493,32 @@ if [ -n "$TAILNET_IP" ]; then
   start_daemon "$TAILNET_IP" "$TAILSCALE_LOG"
 fi
 
+if [ "$do_serve" -eq 1 ]; then
+  if [ -n "$TAILNET_IP" ]; then
+    serve_apk "$TAILNET_IP"
+  else
+    warn "no tailnet address; --serve skipped"
+  fi
+fi
+
 if [ "$do_device" -eq 1 ]; then
   run_step launch "$ADB" -s "$DEVICE" shell am start -n "$ACTIVITY"
 fi
 
 if [ "$json" -eq 1 ]; then
-  printf '{"ok":true,"device":"%s","model":"%s","tailnet":"%s","steps":[%s]}\n' \
-    "$(json_escape "$DEVICE")" "$(json_escape "$MODEL")" "$(json_escape "$TAILNET_IP")" "$STEPS_JSON"
+  printf '{"ok":true,"device":"%s","model":"%s","tailnet":"%s","apk_url":"%s","steps":[%s]}\n' \
+    "$(json_escape "$DEVICE")" "$(json_escape "$MODEL")" "$(json_escape "$TAILNET_IP")" "$(json_escape "$APK_URL")" "$STEPS_JSON"
 elif [ "$dry_run" -eq 1 ]; then
   say "dry run complete"
 else
   if [ "$do_device" -eq 1 ]; then
     say "Pixel 9 updated: loopback daemon on 127.0.0.1:$PORT, tailnet daemon on $TAILNET_IP:$PORT"
     say "Wi-Fi: local route through adb reverse. Mobile data: tailnet route with the paired token."
+    [ -n "$APK_URL" ] && say "APK for browser reinstalls: $APK_URL"
   else
     say "daemons refreshed; no install this run (--no-device)"
     say "the installed app uses loopback on Wi-Fi and $TAILNET_IP on mobile data"
+    [ -n "$APK_URL" ] && say "APK for browser reinstalls: $APK_URL"
   fi
 fi
 exit 0

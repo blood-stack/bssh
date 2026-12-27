@@ -19,6 +19,27 @@ The first host whose port answers is used; the status line then reads
 `android/app/src/main/java/com/kevinmok/bssh/daemon/Hosts.kt`, and
 `HostsTest.kt` covers order, de-duplication and fallback.
 
+## Reinstall from the phone, without adb
+
+`--serve` publishes the debug APK over the tailnet:
+
+```bash
+scripts/phone-update --serve            # http://<tailnet-ip>:8080/app-debug.apk
+```
+
+Open that URL on the phone (Tailscale connected) and tap the file to install.
+The first browser install needs "Install unknown apps" allowed for that
+browser. Later updates install over the top because every build here uses the
+same debug signing key, so no uninstall is needed.
+
+The server is a plain `python3 -m http.server` bound to the tailnet address
+only; nothing is exposed to the LAN or the internet. Log:
+`build/apk-server.log`. It keeps running after the script exits; stop it with:
+
+```bash
+pkill -f 'http.server 8080 --bind'
+```
+
 ## At home on Wi-Fi
 
 Wireless debugging on, phone and PC on the same network:
@@ -52,7 +73,8 @@ without touching adb. The next Wi-Fi session picks up a new APK with
 
 ## Verification
 
-- `android/gradlew -p android :app:testDebugUnitTest` passes, including the
+- `scripts/phone-update --serve` prints the URL and `curl -I` answers
+  `200 OK` (998,575-byte debug APK) on `100.73.173.93:8080`.- `android/gradlew -p android :app:testDebugUnitTest` passes, including the
   five `HostsTest` cases.
 - `tests/test-phone-update.py`: 17 subprocess tests over stub adb, bssh and
   tailscale bins; covers help, usage errors, both routes, the adb sequence,

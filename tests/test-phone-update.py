@@ -158,6 +158,11 @@ class PhoneUpdateTest(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         self.assertIn("--wireless", result.stderr)
 
+    def test_bad_serve_port_exits_two(self) -> None:
+        result = self.run_script("--serve-port", "eighty")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("--serve-port", result.stderr)
+
     def test_bad_timeout_exits_two(self) -> None:
         result = self.run_script("--timeout", "soon")
         self.assertEqual(result.returncode, 2)
@@ -201,6 +206,35 @@ class PhoneUpdateTest(unittest.TestCase):
         payload = json.loads(result.stdout.strip().splitlines()[-1])
         self.assertTrue(payload["ok"])
         self.assertEqual(payload["tailnet"], "100.64.1.2")
+
+    # APK serving ------------------------------------------------------------
+
+    def test_serve_dry_run_reports_url(self) -> None:
+        result = self.run_script(
+            "--no-device", "--no-build", "--no-daemon", "--serve", "--dry-run", "--json",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        payload = json.loads(result.stdout.strip().splitlines()[-1])
+        self.assertEqual(payload["apk_url"], "http://100.64.1.2:8080/app-debug.apk")
+
+    def test_serve_reuses_a_listening_port(self) -> None:
+        import socket
+
+        server = socket.socket()
+        server.bind(("127.0.0.1", 0))
+        server.listen(1)
+        port = server.getsockname()[1]
+        self.env["STUB_TAILNET_IP"] = "127.0.0.1"
+        try:
+            result = self.run_script(
+                "--no-device", "--no-build", "--no-daemon",
+                "--serve", "--serve-port", str(port), "--json",
+            )
+        finally:
+            server.close()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        payload = json.loads(result.stdout.strip().splitlines()[-1])
+        self.assertEqual(payload["apk_url"], f"http://127.0.0.1:{port}/app-debug.apk")
 
     # Device route -----------------------------------------------------------
 
