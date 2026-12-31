@@ -1,200 +1,102 @@
 # BSSH
 
-![BSSH banner: a red prompt caret and cursor bar with one blood drop on a black rounded tile, the wordmark BSSH, and the line "Reconnect to the same shell."](assets/bssh-banner.png)
+**An Android terminal for a Linux PC: Fish and Bash sessions survive a dropped connection, and the
+phone reattaches to the same process.**
 
-**An Android terminal for a Linux PC: Fish and Bash sessions survive a dropped
-connection, and the phone reattaches to the same running process.**
+[Status](#status) · [Install](#install-and-build) · [PC client](#the-pc-client) ·
+[Android](#the-android-client) · [Pair a phone](#pair-a-phone) · [Security](#security) · [Plan](plans/bssh.md)
 
 ![Two terminal windows side by side: bssh list reports session s1 with its pid, and an attached Fish session runs in the same pseudoterminal](assets/bssh-list-attach.png)
 
-An Android phone becomes a real terminal for a Linux desktop. Anyone who
-works in a terminal on a desktop but types from a phone should care: BSSH
-keeps Fish or Bash sessions alive on the PC when the phone loses its
-connection, reattaches the phone to the same running process, and will list
-existing Kitty windows beside new shells in one minimal black interface. The
-target device is a Pixel 9 over Tailscale; the emulator and loopback route are
-proven so far. What makes it worth reviewing is the boundary: a small Blood
-daemon owns the pseudoterminals, so a future shell written in Blood can
-replace Fish without rebuilding the Android client.
+*A real terminal pair on a loopback daemon: `bssh list` and `bssh pid` report session s1 as
+`/usr/bin/fish`, while the attached session in the same PTY keeps its prompt and directory.*
 
-Contents: [How it works](#how-it-works) · [Status](#status) · [Install and build](#install-and-build) · [The PC client](#the-pc-client) · [The Android client](#the-android-client) · [Pair a phone](#pair-a-phone) · [Day-to-day use](#day-to-day-use) · [Configuration](#configuration) · [Protocol](#protocol) · [Security](#security) · [Roadmap and plan](#roadmap-and-plan) · [License](#license)
-
-## How It Works
-
-```text
-Pixel 9 (Kotlin) ── Tailscale ──▶ bsshd (Blood) ──▶ PTY ──▶ fish or bash
-                                    ├─ registry: sessions outlive every client
-                                    └─ wire.blood: JSON lines, per-client input seq
-```
-
-The daemon owns every session. A client connection only borrows one, so a
-dropped connection never ends a shell. Input frames carry a client id and a
-sequence number, which lets a reconnect skip input the daemon already ran.
-The PC client and the Android app both reach the daemon on loopback; the app
-can instead target the PC's Tailscale address, and every remote request then
-has to carry a paired device token.
-
-## Tech Stack And Why Chosen
-
-| Layer | What it is here | Why chosen |
-| --- | --- | --- |
-| [Blood](https://github.com/anomalyco/blood) 0.0.22 | The PC daemon and its tests (`.blood` files) | Native code with structured concurrency and a first-party PTY package; pinned by toolchain because Blood is pre-alpha |
-| Blood `pty` package | PTY spawn, resize, signals and exit status | One interface for every shell, so Fish, Bash and a future Blood shell share the same transport |
-| JSON lines | The wire format in `wire.blood` | Readable over `nc`, trivial to test line by line, and the same frames serve the PC client and the Android app |
-| Clang 19 through `scripts/cc` | The C compiler Blood drives for its C sources | Finds a working Clang without changing the machine's environment |
-| `scripts/check` | Type-check, lint, then run one file's tests | One deterministic RED-then-GREEN gate per build card |
-| Tailscale | The only network the phone may use: the daemon binds only to loopback or a Tailscale address | WireGuard supplies the encryption, so BSSH never trusts pre-alpha cryptography |
-| Kotlin and the Termux terminal view | The Android client in `android/` | Apache-2.0 emulator view, built from source, so the session layer can talk to the daemon |
-| i3 and Kitty (planned, phase 4) | Existing desktop windows in the sidebar | Kitty remote control exposes window titles and input; its output is polled, not streamed |
+`Pixel 9 (Kotlin) → Tailscale → bsshd (Blood) → PTY → fish or bash`, with a registry so sessions
+outlive every client and JSON lines on the wire. The daemon owns every session and a client only
+borrows one, so a dropped connection never ends a shell; input frames carry a client id and sequence
+number, so a reconnect skips input the daemon already ran. A small Blood daemon owning the
+pseudoterminals is what makes this worth reviewing: a future shell written in Blood can replace Fish
+without rebuilding the Android client.
 
 ## Status
 
-Phase 1, the Blood PTY backend, is complete: a daemon owns pseudoterminals,
-a PC client drives it, and Fish and Bash both pass the compatibility check.
-Phase 2 adds the Android client, which builds on this machine and renders a
-live daemon session on the cached emulator.
-Phase 3 adds the paired Pixel 9 route over Tailscale: the daemon binds only to
-loopback or a Tailscale address, and every remote request has to carry a
-paired device token. The PIN is stored on the PC but not enforced yet. The
-Pixel 9 setup and the app's live session passed on the real phone on
-2026-12-26 (`scripts/pixel9-setup`); the Gboard checks are still pending.
-The app now shows every daemon session as a horizontal tmux-style tab, so
-several PC shells stay usable from the phone at once.
-Phase 1 and 2 cards record their commit, done-check and evidence in
-`plans/bssh.md`; phase 3 cards do the same in `plans/bssh-phase3.md`.
+Phase 1 is done, with Fish and Bash passing the compatibility check
+([docs/shell-compat.md](docs/shell-compat.md)); Phase 2 adds the Android client, and Phase 3's paired
+Pixel 9 route passed on the real phone on 2026-12-26 (`scripts/pixel9-setup`). Still open: the Gboard
+checks, a PIN prompt, the Kitty sidebar, Mosh-style roaming and an APK. Each card's commit and
+evidence is in `plans/bssh.md` and `plans/bssh-phase3.md`.
 
-<details>
-<summary>Card-by-card state (24 cards)</summary>
+## Tech stack
 
-| Card | State |
-| --- | --- |
-| `project-scaffold` | done |
-| `shell-config` | done |
-| `pty-session` | done |
-| `session-registry` | done |
-| `wire-protocol` | done |
-| `daemon` | done |
-| `cli-client` | done |
-| `shell-compat-verify` | done |
-| `readme` | done |
-| `android-scaffold` | done |
-| `daemon-client` | done |
-| `termux-emulator-vendor` | done |
-| `termux-view-vendor` | done |
-| `terminal-activity` | done |
-| `gboard-check` | checklist written; Pixel 9 run pending |
-| `readme-android` | done |
-| `pin-setup` | done; stores the PIN, nothing checks it yet |
-| `wire-auth` | done |
-| `device-store` | done |
-| `pair-cli` | done |
-| `daemon-auth` | done |
-| `android-token` | done |
-| `android-connect` | done |
-| `readme-auth` | done |
-| `pixel9-setup` | done |
+| Layer | What it is here | Why chosen |
+| --- | --- | --- |
+| [Blood](https://github.com/anomalyco/blood) 0.0.25 | The PC daemon and its tests (`.blood` files) | Native code with structured concurrency and a first-party PTY package; pinned by toolchain because Blood is pre-alpha |
+| Blood `pty` package | PTY spawn, resize, signals and exit status | One interface for every shell, so Fish, Bash and a future Blood shell share the same transport |
+| Kotlin and the Termux terminal view | The Android client in `android/` | Apache-2.0 emulator view, built from source, so the session layer can talk to the daemon |
 
-</details>
+## Install and build
 
-The Fish and Bash evidence is in [docs/shell-compat.md](docs/shell-compat.md).
-
-Later work: the Gboard checks on the real Pixel 9, a PIN prompt on the PC and
-in the app, the Kitty sidebar with live titles, Mosh-style roaming, then
-interface polish and an APK.
-
-## Install And Build
-
-Requirements: Linux x86-64, [Blood 0.0.22](https://github.com/anomalyco/blood)
-at `~/.blood/bin`, Clang 19, Git, and Fish or Bash for a session. The
-Android client also needs JDK 17 and the Android SDK with platform 36 and
-build-tools 35 or later. Cross-compiled targets and other platforms are
-unverified.
+Linux x86-64, [Blood 0.0.25](https://github.com/anomalyco/blood) at `~/.blood/bin`, Clang 19, Git,
+and Fish or Bash for a session. The Android client also needs JDK 17 and the Android SDK with
+platform 36 and build-tools 35 or later; cross-compiled targets and other platforms are unverified.
 
 ```bash
 git clone https://github.com/Kevin-Mok/bssh.git && cd bssh
-export PATH="$HOME/.blood/bin:$PATH" BLOOD_CC="$PWD/scripts/cc" BLOOD_TOOLCHAIN=0.0.22
+export PATH="$HOME/.blood/bin:$PATH" BLOOD_CC="$PWD/scripts/cc" BLOOD_TOOLCHAIN=0.0.25
 blood build bssh.main -o build/bssh
 cp build/bssh build/bsshd
 ./build/bssh --version
 ./build/bsshd --version
 ```
 
-Both versions print `0.1.0`, and the same binary serves both roles: invoked
-as `bsshd` (or with a leading `daemon` argument) it runs the server, otherwise
-it is the PC client.
+Both print `0.1.0`, and the same binary serves both roles: invoked as `bsshd` (or with a leading
+`daemon` argument) it runs the server, otherwise it is the PC client. `BLOOD_TOOLCHAIN=0.0.25` matters
+when the installed Blood is newer than the `package.blood` pin.
 
-`BLOOD_TOOLCHAIN=0.0.22` matters when the installed Blood is newer than the
-pin in `package.blood`: Blood 0.0.23 refuses to build an older checkout pin
-unless that variable names it. `scripts/check` and the verify scripts inherit
-the variable from the shell that runs them.
+## The PC client
 
-## The PC Client
+`build/bssh` controls the daemon. Global flags come first: `--server ADDR:PORT` picks the daemon
+(default `$BSSH_SERVER`, else `127.0.0.1:2718`), and `--version` prints `bssh 0.1.0` and exits 0.
 
-`build/bssh` controls the daemon. Global flags come before the subcommand:
-
-| Global flag | Meaning |
-| --- | --- |
-| `--server ADDR:PORT` | Daemon address. Defaults to `$BSSH_SERVER`, else `127.0.0.1:2718`. |
-| `--version` | Prints `bssh 0.1.0` and exits 0. |
-
-Then exactly one command:
-
-| Command | What it does | Prints on success |
+| Command | What it does | Prints |
 | --- | --- | --- |
-| `daemon [--config PATH] [--listen ADDR:PORT]` | Runs the server in the foreground. `--config` defaults to `$BSSH_CONFIG`, else `~/.config/bssh/config.toml`; `--listen` overrides the config value. | log lines on stderr |
-| `pair --name NAME [--config PATH]` | Pairs a device without a running daemon: writes `NAME.token` under `devices/` beside the config and appends its line to `devices.toml`. `--config` defaults the same way as `daemon`. | the token file path |
-| `new [--shell PROGRAM] [--arg ARG]... [--cwd DIR] [--rows R] [--cols C] [--env K=V]...` | Starts a session. A repeated `--arg` builds the argv; omitted flags fall back to the config shell and defaults. | the session id |
-| `list` | Lists every session, live or exited. | one tab-separated row: id, `pid=`, `alive` or `exited`, program, cwd, `ROWSxCOLS` |
+| `daemon [--config PATH] [--listen ADDR:PORT]` | Runs the server in the foreground; `--config` defaults to `$BSSH_CONFIG`, else `~/.config/bssh/config.toml`, and `--listen` overrides the config value. | log lines on stderr |
+| `pair --name NAME [--config PATH]` | Pairs a device without a running daemon: writes `NAME.token` under `devices/` beside the config and appends its line to `devices.toml`. | the token file path |
+| `new [--shell PROGRAM] [--arg ARG]... [--cwd DIR] [--rows R] [--cols C] [--env K=V]...` | Starts a session; a repeated `--arg` builds the argv, omitted flags fall back to the config shell and defaults. | the session id |
+| `list` | Lists every session, live or exited. | id, `pid=`, `alive` or `exited`, program, cwd, `ROWSxCOLS` |
 | `pid ID` | Prints the pid of session `ID`. | the pid |
-| `attach ID [--since N]` | Puts the terminal in raw mode and attaches. Ctrl-\ detaches and leaves the session running; `--since` skips output chunks up to `N`. A lost connection retries every second from the last received chunk. | the session's output |
-| `expect ID TEXT [--since N] [--timeout SECS]` | Attaches without raw mode and succeeds when `TEXT` appears after `--since` (default 0). The timeout defaults to 10 seconds. | `seq=<last output seq>` |
+| `attach ID [--since N]` | Raw-mode attach; Ctrl-\ detaches and leaves the session running, `--since` skips chunks up to `N`, and a lost connection retries every second from the last received chunk. | the session's output |
+| `expect ID TEXT [--since N] [--timeout SECS]` | Attaches without raw mode and succeeds when `TEXT` appears after `--since` (default 0); timeout defaults to 10 seconds. | `seq=<last output seq>` |
 | `send ID TEXT [--newline]` | Writes `TEXT` to the session; `--newline` appends `\r`. | `applied=<seq>` |
 | `resize ID ROWS COLS` | Resizes the pseudoterminal. | nothing |
 | `signal ID INT\|TERM\|HUP\|QUIT\|KILL` | Sends that signal to the session. | nothing |
 | `close ID [--kill]` | Closes the session: hang up by default, kill with `--kill`. | nothing |
 | `shutdown` | Hangs up every session and stops the daemon. | nothing |
 
-Exit codes are 0 for success, 1 for a failure (with the daemon's error on
-stderr) and 2 for a usage error. `bssh --help`, like any unrecognised command
-line, prints the one-line usage and exits 2; there is no per-subcommand help.
-On an `expect` timeout the client exits 1 and prints the last 500 decoded
-characters to stderr.
+Exit codes are 0 success, 1 failure (with the daemon's error on stderr) and 2 usage error;
+`bssh --help` prints one-line usage and exits 2, and there is no per-subcommand help. On an `expect`
+timeout the client exits 1 and prints the last 500 decoded characters. Sessions belong to the daemon,
+not the connection: after a Ctrl-\ detach and a fresh attach the same process and directory remain
+([second transcript](assets/bssh-reattach-same-pid.png), same pid 459559).
 
-Sessions belong to the daemon, not to the connection that created them. The
-image below is one session listed and driven from a fresh connection on the
-left while it stays attached on the right; after a Ctrl-\ detach and a new
-attach, the same process and directory remain.
+## The Android client
 
-![The same session after a detach and a fresh attach: bssh list and bssh pid report pid 459559, and the reattached Fish prompt reports the same pid and /tmp/bssh-demo](assets/bssh-reattach-same-pid.png)
+`android/` draws the daemon's output in a vendored Termux terminal view and sends keystrokes back
+over the same protocol. Every session is a tab in a tmux-style strip: tapping one brings it to the
+front, `+` opens another session on the PC, and the active tab's `×` or a long press closes it after
+a confirmation that ends the PC shell. Tabs keep running while another is in front; the status line
+shows the active session id, its shell, `live` or `ended`, and the route.
 
-## The Android Client
+![The BSSH app on an Android emulator with a tab strip and a bash session](assets/bssh-android-terminal.png)
 
-`android/` holds the Kotlin app. It draws the daemon's output in a vendored
-Termux terminal view and sends keystrokes back over the same JSON line
-protocol, so the phone drives the same sessions as the PC client.
+*Captured headless on the cached `Medium_Phone_API_36.1` emulator with a Bash session whose prompt
+is `bssh-demo$ `, so no user or host name appears.*
 
-Every daemon session is a horizontal tab in a tmux-style strip along the top.
-Tapping a tab brings its terminal to the front, `+` opens another session on
-the PC, and the active tab's `×` (or a long press on any tab) closes it after a
-confirmation that ends the PC shell. Tabs keep running while another one is in
-front, so a long build in one tab does not stop you typing in another. The
-bottom status line shows the active session id, its shell, `live` or `ended`,
-and the route.
-
-![The BSSH app on an Android emulator: a horizontal tab strip reads 1:bash in a blue-outlined selected chip with a green dot and a ×, then 2:bash with a green dot, then a + button; the terminal below shows the bssh-demo$ prompt, the command ls, and its output notes.md and welcome.txt; the bottom status line reads session s4 · bash · live · local](assets/bssh-android-terminal.png)
-
-Phase 2 reaches the daemon over loopback: `adb reverse tcp:2718 tcp:2718`
-maps the phone's `127.0.0.1:2718` to the PC. For the Tailscale route, build
-with `-Pbssh.host` set to the PC's address and copy the paired token to
-`files/device.token`; [Pair A Phone](#pair-a-phone) lists the commands. Build
-it with JDK 17 and the Android SDK (`compileSdk 36`); the app targets
-`minSdk 26`. The launcher icon is the red Drop prompt mark on a black tile:
-`assets/logo.svg` is the full-colour mark, `assets/logo-mono.svg` the
-one-colour cut, `assets/ic_launcher_foreground.svg` the adaptive foreground,
-and `assets/bssh-logo-grid.png` records the four candidate directions it was
-chosen from. The screenshot
-was captured headless on the cached `Medium_Phone_API_36.1` emulator with a
-Bash session whose prompt is `bssh-demo$ `, so no user or host name appears.
+Phase 2 reaches the daemon over loopback: `adb reverse tcp:2718 tcp:2718` maps the phone's
+`127.0.0.1:2718` to the PC. For the Tailscale route, build with `-Pbssh.host` set to the PC's address
+and copy the paired token to `files/device.token`. The app targets `minSdk 26` with `compileSdk 36`;
+`assets/logo.svg` is the launcher mark and `assets/bssh-logo-grid.png` the four candidates it came
+from.
 
 ```bash
 scripts/check-android --build      # android/gradlew -p android :app:assembleDebug
@@ -205,56 +107,35 @@ scripts/check-android --launch     # start com.kevinmok.bssh/.MainActivity
 scripts/check-android --capture    # screencap to assets/bssh-android-terminal.png
 ```
 
-`scripts/check-android` takes one action per run and needs exactly one
-attached device; `--plain` switches to ASCII output.
-
-One APK now carries both routes: it probes `127.0.0.1` (the `adb reverse`
-route) first and falls back to the PC's tailnet address, so the same install
-works on Wi-Fi and on mobile data. The status line shows `· local` or
-`· tailnet`.
-[`scripts/phone-update`](docs/phone-update.md) rebuilds that APK, installs it
-over adb, pushes the paired token and leaves both daemons running:
+`scripts/check-android` takes one action per run, needs exactly one attached device and takes
+`--plain` for ASCII. One APK carries both routes: it probes `127.0.0.1` first and falls back to the
+PC's tailnet address, so the same install works on Wi-Fi and mobile data.
 
 ```bash
 scripts/phone-update                      # at home, auto-discovers wireless adb
 scripts/phone-update --no-device          # on mobile data, refresh daemons only
 scripts/phone-update --serve              # also publish the APK on the tailnet
-```
-
-Once the Pixel 9 is plugged in, `scripts/pixel9-setup` waits for exactly one
-authorised Pixel 9 over adb, then starts the daemon if nothing listens on
-`127.0.0.1:2718`, builds the APK, installs it, maps the port back to the PC
-and launches the app, so the phone connects in one command:
-
-```bash
-scripts/pixel9-setup                    # loopback route over adb, waits up to 300s
-scripts/pixel9-setup --tailscale        # install and pair for the cable-free route
+scripts/pixel9-setup                      # loopback route over adb, waits up to 300s
+scripts/pixel9-setup --tailscale          # install and pair for the cable-free route
 scripts/pixel9-setup --tailscale --no-device  # later: tailnet daemon, no adb
 scripts/pixel9-setup --wireless PHONE_IP:PORT   # wireless adb, address from Wireless debugging
 ```
 
-The default loopback route re-runs `adb reverse` every time, so it needs the
-cable or wireless adb. `--tailscale` builds the app for the PC's tailnet
-address, pairs a device token, copies it into the app and binds the daemon to
-that address, so the phone keeps working on mobile data after it is unplugged;
-`--no-device` then skips adb entirely. Exit codes are 0 success, 2 usage or
-bad input, 3 a failed step or timeout. `--serial`, `--any`, `--no-build`,
-`--no-daemon`, `--config` and `--name` narrow the run;
-[docs/pixel9-setup.md](docs/pixel9-setup.md) has the flows and evidence.
-Gboard behaviour is
-checked by hand on the Pixel 9 with
-[docs/gboard-check.md](docs/gboard-check.md): swipe a word, accept a
-suggestion, correct a committed word and use Ctrl-C. Those device steps are
-still pending.
+The first three lines are [`scripts/phone-update`](docs/phone-update.md), which rebuilds the APK,
+installs it over adb, pushes the paired token and leaves both daemons running. `scripts/pixel9-setup`
+waits for exactly one authorised Pixel 9, starts the daemon if nothing listens on `127.0.0.1:2718`,
+builds, installs, maps the port and launches the app; its loopback route re-runs `adb reverse` each
+time, so it needs the cable or wireless adb, while `--tailscale` builds for the tailnet address,
+pairs a token, copies it into the app and binds the daemon there. Exit codes are 0 success, 2 usage
+or bad input, 3 failed step or timeout; `--serial`, `--any`, `--no-build`, `--no-daemon`, `--config`
+and `--name` narrow the run ([docs/pixel9-setup.md](docs/pixel9-setup.md)). Gboard behaviour is
+checked by hand with [docs/gboard-check.md](docs/gboard-check.md).
 
-## Pair A Phone
+## Pair a phone
 
-Pairing writes a token file on the PC and one line in `devices.toml`, both
-beside the config. The phone sends that token with every request, and the
-daemon binds only to a loopback or Tailscale address.
-
-> These steps have not been run on a real Pixel 9 yet. `tailscale ip -4`
-> keeps the address out of this repository, so nothing here needs editing.
+Pairing writes a token file on the PC and one line in `devices.toml` beside the config; the phone
+sends that token with every request. `tailscale ip -4` keeps the address out of this repository, and
+`scripts/pixel9-setup --tailscale` is the tested one-command version of these steps.
 
 ```bash
 build/bssh pair --name pixel9
@@ -265,13 +146,10 @@ adb shell "run-as com.kevinmok.bssh sh -c 'mkdir -p files && cat > files/device.
 build/bssh --server "$(tailscale ip -4):2718" list
 ```
 
-To revoke the phone, delete its line from `~/.config/bssh/devices.toml`; its
-next request is refused. A session it already has attached stays attached
-until that connection closes.
+To revoke the phone, delete its line from `~/.config/bssh/devices.toml`; its next request is refused,
+though a session it already has attached stays attached until that connection closes.
 
-## Day-To-Day Use
-
-A daemon, a new Fish session and an attach:
+## Day-to-day use
 
 ```bash
 build/bssh daemon &
@@ -281,83 +159,54 @@ build/bssh list           # the same id, pid and directory appear again
 build/bssh shutdown
 ```
 
-Build work happens one card at a time, each gated by its own tests:
+Build work happens one card at a time: `scripts/check FILE MIN_TESTS` type-checks the package, lints
+that file and runs its sibling `_tests.blood`, exiting 0 only when at least `MIN_TESTS` pass.
 
 ```bash
 scripts/check wire.blood 8
 scripts/check registry.blood 6
 ```
 
-`scripts/check FILE MIN_TESTS` type-checks the package, lints that file and
-runs its sibling `_tests.blood`, and exits 0 only when at least `MIN_TESTS`
-pass. It documents its own usage with `scripts/check --help`.
-
-The whole protocol is exercised end to end by `scripts/verify-shells`, which
-starts its own daemon and temporary config, drives real Fish and Bash sessions
-and prints six PASS lines. How it works, the expected output and the manual
-check are in [docs/shell-compat.md](docs/shell-compat.md).
-`scripts/verify-auth` builds the binary, pairs a device into a temporary
-config, and prints five PASS lines covering local access, a refused remote
-caller, a paired remote caller and a revoked device.
+`scripts/verify-shells` starts its own daemon and temporary config, drives real Fish and Bash
+sessions and prints six PASS lines. `scripts/verify-auth` builds the binary, pairs a device into a
+temporary config, and prints five PASS lines: local access, a refused remote caller, a paired remote
+caller and a revoked device.
 
 ## Configuration
 
-New sessions read `~/.config/bssh/config.toml` on every launch, so a changed
-default shell affects only new sessions:
+New sessions read `~/.config/bssh/config.toml` on every launch, so a changed shell affects only new
+sessions. Arrays stay on one line, any other TOML feature is rejected with its line number, `listen`
+is read once at daemon startup, `startup_cwd` empty means `$HOME`, and `[env]` overlays every new
+session.
 
 ```toml
-default_shell = ["/usr/bin/fish"]   # argv: program, then its arguments
-listen = "127.0.0.1:2718"           # read once at daemon startup
-startup_cwd = ""                    # empty means $HOME
-term = "xterm-256color"             # TERM for new sessions
-
-[env]                               # overlay applied to every new session
+default_shell = ["/usr/bin/fish"]
+listen = "127.0.0.1:2718"
+startup_cwd = ""
+term = "xterm-256color"
+[env]
 ```
-
-Arrays must stay on one line. Any other TOML feature is rejected with the
-line number that failed.
 
 ## Protocol
 
-One JSON object per line. Bytes travel as base64. A request always carries
-`id`; the response repeats it. A request from another machine also carries
-`token`, the 64 lowercase hex characters in that device's `.token` file. The
-PC client always omits it, because a caller whose peer address equals the
-daemon's own address needs no token.
-
-```json
-{"id":1,"type":"session.new","program":"/usr/bin/fish","args":[],"cwd":"","env":{},"rows":24,"cols":80}
-{"id":1,"ok":true,"session":"s1","pid":4242}
-{"id":2,"type":"session.input","session":"s1","client":"c1","seq":1,"data":"bHMK"}
-{"id":2,"ok":true,"applied":1}
-{"type":"output","session":"s1","seq":4,"data":"Li4u"}
-{"type":"exited","session":"s1","code":0,"signal":null}
-```
+One JSON object per line, bytes as base64, and every frame is defined in `wire.blood`. A request
+carries `id` and the response repeats it; a request from another machine also carries `token`, the 64
+lowercase hex characters in that device's `.token` file, which the PC client omits because a caller
+whose peer address equals the daemon's own address needs none.
 
 ## Security
 
-The daemon binds only to an IPv4 loopback address or a Tailscale address
-(first octet 100, second 64 to 127) and refuses anything else, so it cannot be
-opened to the wider network by accident. Every request from another machine
-must carry a paired device token, compared in constant time; a caller on this
-same PC needs none, because local control and shutdown would otherwise lock
-out. Pairing writes `devices.toml` and one 0600 token file per device beside
-the config, and Tailscale's WireGuard is the only encryption: BSSH uses no
-cryptography of its own.
+The daemon binds only to an IPv4 loopback address or a Tailscale address (first octet 100, second
+64 to 127) and refuses anything else, so it cannot be opened to the wider network by accident. Every
+request from another machine must carry a paired device token, compared in constant time; a caller on
+this same PC needs none, since local control and shutdown would otherwise lock out. Tailscale's
+WireGuard is the only encryption: BSSH uses no cryptography of its own.
 
-The limits are worth stating. Nothing checks the stored PIN yet; it is setup
-only. Any process on this PC can drive BSSH without a token. Deleting a device
-from `devices.toml` refuses that device's next request but does not cut a
-stream it already has attached. The existing public SSH and Mosh access is
-untouched.
-
-## Roadmap And Plan
-
-`plans/bssh.md` and `plans/bssh-phase3.md` are the decision records:
-architecture, settled choices, worker cards, verification table and evidence
-per card. They are updated in the same commit as each card they describe.
+Limits worth stating: nothing checks the stored PIN yet, any process on this PC can drive BSSH
+without a token, and deleting a device refuses its next request but does not cut a stream it already
+has attached.
 
 ## License
 
-MIT. See [LICENSE](LICENSE). The vendored Termux terminal libraries keep their
-own Apache-2.0 notice in `android/terminal-emulator/README.md`.
+MIT. See [LICENSE](LICENSE). The vendored Termux terminal libraries keep their own Apache-2.0 notice
+in `android/terminal-emulator/README.md`.
